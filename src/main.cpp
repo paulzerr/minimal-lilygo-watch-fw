@@ -1,4 +1,7 @@
 #include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
 #include <SPI.h>
 #include <Wire.h>
 
@@ -22,6 +25,9 @@ constexpr uint16_t TFT_HEIGHT = 240;
 constexpr uint16_t FLASH_COLOR = 0x07E0;  // Green, RGB565
 constexpr uint32_t FLASH_TIME_MS = 2000;
 constexpr uint32_t VIBRATION_TIME_MS = 500;
+constexpr char BLE_DEVICE_NAME[] = "LilyWatch";
+constexpr char BLE_SERVICE_UUID[] = "f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811";
+constexpr char BLE_VIBE_CHAR_UUID[] = "5e98b6ae-586f-4891-b4a5-389f5b012718";
 
 constexpr uint8_t AXP_IC_TYPE = 0x03;
 constexpr uint8_t AXP_LDO_ONOFF_CTRL0 = 0x90;
@@ -76,6 +82,22 @@ constexpr uint8_t ST7789_RAMWR = 0x2C;
 
 SPISettings tftSpiSettings(40000000, MSBFIRST, SPI_MODE0);
 bool drvReady = false;
+volatile uint32_t pendingVibrationMs = 0;
+
+class VibeCommandCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *characteristic) override {
+    std::string value = characteristic->getValue();
+    if (value.empty()) {
+      return;
+    }
+    uint32_t ms = 0;
+    const size_t len = (value.size() < 4) ? value.size() : 4;
+    for (size_t i = 0; i < len; ++i) {
+      ms |= static_cast<uint32_t>(static_cast<uint8_t>(value[i])) << (8 * i);
+    }
+    pendingVibrationMs = ms;
+  }
+};
 
 bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t value) {
   Wire.beginTransmission(addr);
@@ -336,6 +358,20 @@ void flashForTwoSeconds() {
   digitalWrite(TFT_BL, LOW);
 }
 
+void bleInit() {
+  BLEDevice::init(BLE_DEVICE_NAME);
+  BLEServer *server = BLEDevice::createServer();
+  BLEService *service = server->createService(BLE_SERVICE_UUID);
+  BLECharacteristic *characteristic = service->createCharacteristic(
+      BLE_VIBE_CHAR_UUID,
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  characteristic->setCallbacks(new VibeCommandCallbacks());
+  service->start();
+  BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(BLE_SERVICE_UUID);
+  advertising->start();
+}
+
 }  // namespace
 
 void setup() {
@@ -347,6 +383,7 @@ void setup() {
     }
   }
   drvReady = drvInit();
+  bleInit();
 
   tftInit();
   tftFillScreen(FLASH_COLOR);
@@ -354,6 +391,11 @@ void setup() {
 }
 
 void loop() {
+  if (pendingVibrationMs != 0) {
+    const uint32_t ms = pendingVibrationMs;
+    pendingVibrationMs = 0;
+    vibratePulse(ms);
+  }
   if (pmuPowerButtonEvent()) {
     flashForTwoSeconds();
   }
