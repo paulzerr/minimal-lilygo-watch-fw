@@ -4,6 +4,9 @@
 
 namespace user_config {
 
+// Per-device BLE identity. Set this before flashing each watch (e.g., "W01", "W02").
+constexpr char watch_id[] = "W01";
+
 // Battery sample/log interval for BLE battery history export.
 constexpr uint32_t battery_log_interval_seconds = 60;
 

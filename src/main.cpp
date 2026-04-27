@@ -27,7 +27,6 @@ constexpr int TFT_BL = 45;
 constexpr uint16_t TFT_WIDTH = 240;
 constexpr uint16_t TFT_HEIGHT = 240;
 
-constexpr char BLE_DEVICE_NAME[] = "LilyWatch";
 constexpr char BLE_SERVICE_UUID[] = "f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811";
 constexpr char BLE_VIBE_CHAR_UUID[] = "5e98b6ae-586f-4891-b4a5-389f5b012718";
 constexpr char BLE_LOG_CTRL_CHAR_UUID[] = "b3a72113-c485-4dd1-9ae9-a43f6d6f0c69";
@@ -814,7 +813,7 @@ void serviceBatteryLogPersistence() {
 }
 
 void bleInit() {
-  BLEDevice::init(BLE_DEVICE_NAME);
+  BLEDevice::init(user_config::watch_id);
   BLEServer *server = BLEDevice::createServer();
   server->setCallbacks(new ServerCallbacks());
   BLEService *service = server->createService(BLE_SERVICE_UUID);

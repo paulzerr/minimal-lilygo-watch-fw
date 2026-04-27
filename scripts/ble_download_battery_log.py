@@ -5,7 +5,7 @@ import os
 import struct
 from datetime import datetime, timedelta, timezone
 
-WATCH_NAME = "LilyWatch"
+WATCH_ID = None  # e.g., "W01"; None -> first watch found by service UUID
 SERVICE_UUID = "f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811"
 LOG_CTRL_CHAR_UUID = "b3a72113-c485-4dd1-9ae9-a43f6d6f0c69"
 LOG_DATA_CHAR_UUID = "67303a8d-e976-42ab-8bd5-61a4171c6a5d"
@@ -123,19 +123,25 @@ async def run() -> None:
 
     def matches(d, ad) -> bool:
         uuids = {u.lower() for u in (ad.service_uuids or [])}
-        return (
-            d.name == WATCH_NAME
-            or ad.local_name == WATCH_NAME
-            or SERVICE_UUID.lower() in uuids
-        )
+        if WATCH_ID:
+            return d.name == WATCH_ID or ad.local_name == WATCH_ID
+        return SERVICE_UUID.lower() in uuids
 
-    print(f"Scan: searching for '{WATCH_NAME}' ({SCAN_TIMEOUT_S}s)")
+    if WATCH_ID:
+        print(f"Scan: searching for watch_id '{WATCH_ID}' ({SCAN_TIMEOUT_S}s)")
+    else:
+        print(
+            "Scan: searching for first watch advertising "
+            f"{SERVICE_UUID} ({SCAN_TIMEOUT_S}s)"
+        )
     dev = await BleakScanner.find_device_by_filter(
         matches,
         timeout=SCAN_TIMEOUT_S,
     )
     if not dev:
-        raise RuntimeError(f"Watch '{WATCH_NAME}' not found")
+        if WATCH_ID:
+            raise RuntimeError(f"Watch with id '{WATCH_ID}' not found")
+        raise RuntimeError("No watch found advertising target service UUID")
 
     print(f"Scan: found {dev.address}")
     client = BleakClient(dev)

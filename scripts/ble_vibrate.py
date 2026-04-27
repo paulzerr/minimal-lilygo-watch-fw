@@ -1,88 +1,61 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import asyncio
 import struct
 
-WATCH_NAME = "LilyWatch"
-SERVICE_UUID = "f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811"
-CHAR_UUID = "5e98b6ae-586f-4891-b4a5-389f5b012718"
-VIBRATION_MS = 70
-SCAN_TIMEOUT_S = 10.0
-WRITE_WITH_RESPONSE = True
-DISCONNECT_MAX_ATTEMPTS = 12
-DISCONNECT_RETRY_DELAY_S = 0.25
+from ble_io import WRITE_WITH_RESPONSE, with_watch_client, write_char
+
+VIBRATION_CHAR_UUID = "5e98b6ae-586f-4891-b4a5-389f5b012718"
+DEFAULT_VIBRATION_MS = 70
 
 
-async def disconnect_with_retries(client) -> None:
-    if not client.is_connected:
-        print("Disconnect: already disconnected")
-        return
-
-    for attempt in range(1, DISCONNECT_MAX_ATTEMPTS + 1):
-        try:
-            await client.disconnect()
-            if not client.is_connected:
-                print(f"Disconnect: success on attempt {attempt}")
-                return
-            print(f"Disconnect: still connected after attempt {attempt}")
-        except EOFError:
-            # BlueZ/dbus sometimes raises EOF during teardown even though link is down.
-            if not client.is_connected:
-                print(
-                    f"Disconnect: success on attempt {attempt} "
-                    "(EOF during teardown, link already down)"
-                )
-                return
-            print(
-                f"Disconnect: attempt {attempt} EOF during teardown; retrying"
-            )
-        except Exception as e:
-            print(f"Disconnect: attempt {attempt} failed: {type(e).__name__}: {e}")
-        await asyncio.sleep(DISCONNECT_RETRY_DELAY_S)
-
-    raise RuntimeError(
-        f"Disconnect failed after {DISCONNECT_MAX_ATTEMPTS} attempts"
-    )
+def _validate_duration_ms(duration: int) -> int:
+    if duration < 0:
+        raise ValueError("duration must be >= 0 ms")
+    if duration > 0xFFFFFFFF:
+        raise ValueError("duration must be <= 4294967295 ms")
+    return duration
 
 
-async def run() -> None:
-    from bleak import BleakClient, BleakScanner
+async def watch_vibrate_async(
+    duration: int = DEFAULT_VIBRATION_MS,
+    *,
+    watch_id: str | None = None,
+    write_with_response: bool = WRITE_WITH_RESPONSE,
+) -> None:
+    duration_ms = _validate_duration_ms(duration)
 
-    def matches(d, ad) -> bool:
-        uuids = {u.lower() for u in (ad.service_uuids or [])}
-        return (
-            d.name == WATCH_NAME
-            or ad.local_name == WATCH_NAME
-            or SERVICE_UUID.lower() in uuids
+    async def _send(client) -> None:
+        print(f"Write: sending {duration_ms} ms")
+        await write_char(
+            client,
+            VIBRATION_CHAR_UUID,
+            struct.pack("<I", duration_ms),
+            response=write_with_response,
         )
+        print(f"Write: success ({duration_ms} ms)")
 
-    print(f"Scan: searching for '{WATCH_NAME}' ({SCAN_TIMEOUT_S}s)")
-    dev = await BleakScanner.find_device_by_filter(
-        matches,
-        timeout=SCAN_TIMEOUT_S,
-    )
-    if not dev:
-        raise RuntimeError(f"Watch '{WATCH_NAME}' not found")
+    await with_watch_client(_send, watch_id=watch_id)
 
-    print(f"Scan: found {dev.address}")
-    client = BleakClient(dev)
-    try:
-        print("Connect: starting")
-        await client.connect()
-        if not client.is_connected:
-            raise RuntimeError("Connect failed: not connected")
-        print("Connect: success")
 
-        print(f"Write: sending {VIBRATION_MS} ms")
-        await client.write_gatt_char(
-            CHAR_UUID, struct.pack("<I", VIBRATION_MS), response=WRITE_WITH_RESPONSE
+def watch_vibrate(
+    duration: int = DEFAULT_VIBRATION_MS,
+    *,
+    watch_id: str | None = None,
+    write_with_response: bool = WRITE_WITH_RESPONSE,
+) -> None:
+    asyncio.run(
+        watch_vibrate_async(
+            duration=duration,
+            watch_id=watch_id,
+            write_with_response=write_with_response,
         )
-        print(f"Write: success ({VIBRATION_MS} ms)")
-    finally:
-        await disconnect_with_retries(client)
+    )
 
 
 def main() -> None:
-    asyncio.run(run())
+    watch_vibrate()
 
 
 if __name__ == "__main__":
