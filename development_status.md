@@ -1,206 +1,99 @@
 # Development Status
 
 ## Purpose
-Minimal end-to-end BLE control for LilyGo T-Watch S3 from a laptop Python script.
+Minimal end-to-end BLE control for LilyGo T-Watch S3 from a laptop Python client.
 
-Goal implemented:
-- Python client finds watch over BLE.
-- Python client connects.
-- Python client sends vibration duration `X` (ms).
-- Firmware receives command and vibrates for that duration.
+Current goals implemented:
+- Trigger watch vibration over BLE with a duration in milliseconds.
+- Read latest battery status over BLE (`voltage`, `percent`).
+- Export full battery history log over BLE to CSV.
+- Support multi-watch deployment with per-device watch IDs.
 
-Non-goals (intentionally not implemented):
-- No multi-command protocol.
+Non-goals:
 - No auth/pairing flow.
 - No notifications/indications.
 - No cloud/backend dependency.
 
 ## Current Repo State (as of 2026-04-27)
-Key files:
-- `src/main.cpp`: watch firmware with BLE write endpoint and vibration trigger.
-- `scripts/ble_vibrate.py`: laptop BLE client (top-of-file params only, no CLI args).
-- `platformio.ini`: PlatformIO environment for T-Watch S3.
+Firmware:
+- `src/main.cpp`: BLE service, vibration write endpoint, battery log export endpoints, button behavior.
+- `src/user_config.h`: per-device configuration, including BLE watch ID.
 
-Local git worktree currently has uncommitted changes in:
-- `src/main.cpp`
-- `scripts/ble_vibrate.py`
-
-## Why This Exists
-Original need was a super-minimal proof that a laptop can remotely trigger watch vibration with a duration defined in Python, with minimal code and clear behavior.
+Python client:
+- `scripts/ble_io.py`: shared scan/connect/disconnect/read/write helpers.
+- `scripts/ble_vibrate.py`: `watch_vibrate(...)`.
+- `scripts/ble_battery_check.py`: `watch_battery_check(...)`.
+- `scripts/ble_download_battery_log.py`: full log export to CSV.
+- `scripts/example_usage.py`: minimal examples of vibrate + battery check.
 
 ## BLE Contract (Source of Truth)
 Device identity:
-- Device name: `LilyWatch`
-- Service UUID: `f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811`
-- Vibration characteristic UUID: `5e98b6ae-586f-4891-b4a5-389f5b012718`
+- BLE device name comes from `user_config::watch_id` (e.g. `W01`, `W02`, ...).
+- All watches currently share one BLE service UUID:
+  - `f9c0f6d0-3fdd-4ebf-a4e6-97f2e57b2811`
 
-Write payload:
-- Unsigned integer duration in milliseconds.
-- Encoded little-endian.
-- Firmware reads up to first 4 bytes.
+Characteristics:
+- Vibration command write:
+  - UUID: `5e98b6ae-586f-4891-b4a5-389f5b012718`
+  - Payload: little-endian unsigned duration (up to 4 bytes used by firmware).
+- Battery log control write:
+  - UUID: `b3a72113-c485-4dd1-9ae9-a43f6d6f0c69`
+  - `0x01`: begin export, `0x02`: clear log.
+- Battery log data read:
+  - UUID: `67303a8d-e976-42ab-8bd5-61a4171c6a5d`
+  - Returns packetized records (`uptime_s`, `battery_mv`) until end packet.
 
-Firmware behavior on write:
-- Stores requested ms in `pendingVibrationMs`.
-- In `loop()`, if non-zero: vibrates for that duration, then clears pending value.
+## Multi-Watch Behavior
+Firmware side:
+- Each watch can advertise a unique BLE name by setting `user_config::watch_id`.
 
-## Firmware Details
-Implemented in `src/main.cpp`:
-- BLE constants and UUIDs.
-- GATT service + writable characteristic (`WRITE` + `WRITE_NR`).
-- Characteristic callback parses little-endian ms and queues command.
-- Disconnect callback restarts advertising to keep device discoverable after each client disconnect.
+Python side:
+- All high-level functions support optional `watch_id`.
+- If `watch_id` is set:
+  - client matches by advertised name/local name only.
+- If `watch_id` is not set:
+  - client selects first discovered device advertising the shared service UUID.
 
-Relevant logic blocks:
-- BLE constants, write parsing, callbacks.
-- `bleInit()` creates service/characteristic and starts advertising.
-- `setup()` calls `bleInit()`.
-- `loop()` executes queued vibration command.
+This avoids accidental random targeting when multiple watches are nearby, as long as `watch_id` is passed.
 
-## Python Client Details
-Implemented in `scripts/ble_vibrate.py`:
-- Top-of-script params only (no CLI).
-- Scan filter matches by name OR service UUID.
-- Explicit connect -> write -> disconnect sequence.
-- Write uses response mode (`WRITE_WITH_RESPONSE = True`) to avoid silent write failures.
-- Disconnect has retries with terminal output on every unexpected condition.
+## Python API
+Vibration:
+```python
+from ble_vibrate import watch_vibrate
+watch_vibrate(duration=100, watch_id="W01")
+```
 
-Current top parameters:
-- `WATCH_NAME`
-- `SERVICE_UUID`
-- `CHAR_UUID`
-- `VIBRATION_MS`
-- `SCAN_TIMEOUT_S`
-- `WRITE_WITH_RESPONSE`
-- `DISCONNECT_MAX_ATTEMPTS`
-- `DISCONNECT_RETRY_DELAY_S`
+Battery check:
+```python
+from ble_battery_check import watch_battery_check
+voltage, percent = watch_battery_check(watch_id="W01")
+```
 
-## Problems Encountered and Fixes
-### 1) Watch found once, then later "Watch not found"
-Symptom:
-- First run worked.
-- Subsequent runs often failed discovery.
+Fallback behavior (no explicit target):
+```python
+watch_vibrate(duration=100)  # first matching watch by service UUID
+```
 
-Root cause:
-- Advertising was not reliably resumed after disconnect.
-- Name-only scan is less reliable than service UUID matching.
+## Device Configuration
+Set per-watch ID before flashing:
+- File: `src/user_config.h`
+- Field: `user_config::watch_id`
+- Example values: `W01`, `W02`, `W03`
 
-Fixes applied:
-- Firmware: restart advertising in BLE server disconnect callback.
-- Python: scan match now uses name OR service UUID.
-
-Result:
-- Device discovery became consistently reliable.
-
-### 2) Intermittent `EOFError` during disconnect after successful vibration
-Symptom:
-- Vibration occurs, but script sometimes errors during disconnect with `EOFError` from BlueZ/dbus stack.
-
-Root cause:
-- Linux BlueZ/dbus teardown race/intermittency, not a command-delivery failure.
-
-Fixes applied:
-- Replaced context-manager disconnect path with explicit lifecycle control.
-- Added disconnect retries and explicit logging for each attempt.
-- Added targeted `EOFError` handling:
-  - If `EOFError` occurs and `client.is_connected` is already false, treat as successful disconnect.
-- Kept hard failure if disconnect never succeeds across retries.
-
-Result:
-- No silent failures.
-- Command success remains explicit.
-- Disconnect behavior is robust and transparent.
-
-Note:
-- A true elimination of BlueZ/dbus EOF conditions depends on host BLE stack/runtime stability; script can only handle it safely and explicitly.
-
-## Exact Reproduction From Scratch
-Run all commands from repo root:
-- `/home/rainfern/ALL_PROJECTS/2026 - lily watch/v2`
-
-### A) Flash firmware
-1. Build:
+## Build / Flash
+From repo root:
 ```bash
 ~/.platformio/penv/bin/pio run
-```
-2. Upload to watch (USB connected):
-```bash
 ~/.platformio/penv/bin/pio run -t upload
 ```
 
-### B) Prepare Python environment
-1. Install dependency:
-```bash
-python3 -m pip install bleak
-```
+Upload stability settings are in `platformio.ini`:
+- `upload_speed = 115200`
+- `upload_flags = --no-stub`
 
-### C) Configure desired vibration duration
-Edit `scripts/ble_vibrate.py`:
-- Set `VIBRATION_MS` to desired value.
-
-### D) Trigger vibration
-Run:
-```bash
-python3 scripts/ble_vibrate.py
-```
-
-Expected successful flow in terminal:
-- `Scan: searching ...`
-- `Scan: found ...`
-- `Connect: success`
-- `Write: success (...)`
-- `Disconnect: success ...`
-
-Also acceptable/handled outcome:
-- `Disconnect: success on attempt N (EOF during teardown, link already down)`
-
-This is treated as success because the write already completed and the link is already down.
-
-## Quick Validation Checklist
-- Button press vibration path still works on device.
-- Running `python3 scripts/ble_vibrate.py` repeatedly triggers vibration each time.
-- Occasional teardown EOF is handled with explicit terminal output.
-- No hidden/silent failure paths in script control flow.
-
-## Current Next Steps
-None defined by user at this time.
-
-## If a New Agent Starts Here
-Do not redesign architecture. Preserve minimalist intent.
-Only touch these surfaces unless explicitly requested:
-- `src/main.cpp` for BLE/watch behavior.
-- `scripts/ble_vibrate.py` for host control behavior.
-
-
-
-
-
-
-# Upload Issue And Fix
-
-## Problem
-PlatformIO upload failed on `/dev/ttyACM0` with:
-
-`A fatal error occurred: No serial data received.`
-
-The log showed it connected first, then failed immediately after:
-
-`Changing baud rate to 921600`
-
-## What That Means
-The board and port were detected correctly, but the serial link dropped when esptool switched to high-speed stub upload mode.
-
-## Fix Applied
-In `platformio.ini`, upload settings were changed to a more stable mode:
-
-- `upload_speed = 115200` (was `921600`)
-- added:
-  - `upload_flags =`
-  - `  --no-stub`
-
-## File Changed
-- `platformio.ini`
-
-## Resulting Upload Command
-Use:
-
-`pio run -t upload`
+## Validation Checklist
+- Watch advertises as configured `watch_id`.
+- `watch_vibrate(..., watch_id="Wxx")` vibrates only target watch.
+- `watch_battery_check(watch_id="Wxx")` returns expected values.
+- Repeated connect/write/disconnect cycles handle occasional BlueZ teardown EOF safely.
+- Battery log export script saves CSV without packet parse errors.
